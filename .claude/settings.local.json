@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(xargs ls:*)",
+      "Bash(grep -E \"\\\\.\\(sh|py\\)$\")",
+      "Bash(uv run:*)"
+    ]
+  }
+}

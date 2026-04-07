@@ -14,8 +14,8 @@ Thunderbolt direct connect:
   REMOTE=169.254.x.x:6667 python ...
 
 Logging:
-  Set DEBUG=1 to log each command, probe results, device opens, BAR maps, and sysmem allocs.
-  Set DEBUG=4 for the same (DEBUG=1 now covers all relevant events).
+  PowerShell: $env:DEBUG=1; uv run --no-project .\extra\remote\serve_windows.py 6667
+  CMD:        set DEBUG=1 && uv run --no-project .\extra\remote\serve_windows.py 6667
 """
 import ctypes, ctypes.wintypes, struct, socket, sys, os, mmap as _mmap
 from ctypes import windll, wintypes

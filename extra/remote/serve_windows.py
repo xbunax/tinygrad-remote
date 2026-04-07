@@ -12,6 +12,10 @@ Mac client:
 Thunderbolt direct connect:
   Use the IP shown in Windows "Thunderbolt Networking" adapter (usually 169.254.x.x)
   REMOTE=169.254.x.x:6667 python ...
+
+Logging:
+  Set DEBUG=1 to log each command, probe results, device opens, BAR maps, and sysmem allocs.
+  Set DEBUG=4 for the same (DEBUG=1 now covers all relevant events).
 """
 import ctypes, ctypes.wintypes, struct, socket, sys, os, mmap as _mmap
 from ctypes import windll, wintypes
@@ -408,6 +412,8 @@ def handle(conn: socket.socket, cmd: int, dev_id: int, bar: int, arg0: int, arg1
   if cmd == RemoteCmd.PING:
     return conn.sendall(resp())
 
+  if DEBUG >= 1: print(f"cmd={RemoteCmd(cmd).name} dev={dev_id} bar={bar} arg0={arg0:#x} arg1={arg1:#x} arg2={arg2:#x}")
+
   if cmd == RemoteCmd.PROBE:
     payload = conn.recv(arg1, socket.MSG_WAITALL) if arg1 > 0 else b""
     filter_devices: dict[int, list[int]] = {}
@@ -417,6 +423,7 @@ def handle(conn: socket.socket, cmd: int, dev_id: int, bar: int, arg0: int, arg1
     devs = windows_list_devices(arg2, tuple([(x, tuple(y)) for x, y in filter_devices.items()]))
     for p in devs:
       if p not in discovered_devices: discovered_devices.append(p)
+    if DEBUG >= 1: print(f"probe: found {len(devs)} device(s): {[p[1] for p in devs]}")
     data = "\n".join(f"{p[1]}:{discovered_devices.index(p)}" for p in devs).encode()
     return conn.sendall(resp(len(data), len(devs)) + data)
 
@@ -424,11 +431,14 @@ def handle(conn: socket.socket, cmd: int, dev_id: int, bar: int, arg0: int, arg1
   if dev_id not in opened_devices:
     if dev_id >= len(discovered_devices): raise RuntimeError(f"device {dev_id} not probed")
     cl, pcibus = discovered_devices[dev_id]
+    if DEBUG >= 1: print(f"opening device {dev_id} at {pcibus}")
     opened_devices[dev_id] = cl("SV", pcibus)
   pci_dev = opened_devices[dev_id]
 
   if cmd == RemoteCmd.MAP_BAR:
-    if (dev_id, bar) not in mapped_bars: mapped_bars[(dev_id, bar)] = pci_dev.map_bar(bar)
+    if (dev_id, bar) not in mapped_bars:
+      mapped_bars[(dev_id, bar)] = pci_dev.map_bar(bar)
+      if DEBUG >= 1: print(f"map_bar dev={dev_id} bar={bar} info={pci_dev.bar_info(bar)}")
     conn.sendall(resp(*pci_dev.bar_info(bar)))
   elif cmd == RemoteCmd.CFG_READ:
     conn.sendall(resp(pci_dev.read_config(arg0, arg1)))
@@ -459,6 +469,7 @@ def handle(conn: socket.socket, cmd: int, dev_id: int, bar: int, arg0: int, arg1
   elif cmd == RemoteCmd.MAP_SYSMEM:
     memview, paddrs = pci_dev.alloc_sysmem(arg0, contiguous=bool(arg1))
     sysmem_allocs.append((memview, paddrs))
+    if DEBUG >= 1: print(f"alloc_sysmem size={arg0:#x} contiguous={bool(arg1)} idx={len(sysmem_allocs)-1}")
     paddrs_bytes = struct.pack(f'<{len(paddrs)}Q', *paddrs)
     conn.sendall(resp(len(paddrs_bytes), len(sysmem_allocs) - 1) + paddrs_bytes)
   elif cmd == RemoteCmd.SYSMEM_READ:
@@ -479,19 +490,21 @@ def serve(conn: socket.socket):
     hdr = conn.recv(struct.calcsize(REQ), socket.MSG_WAITALL)
     if len(hdr) < struct.calcsize(REQ): raise ConnectionError("client disconnected")
     cmd, dev_id, bar, arg0, arg1, arg2 = struct.unpack(REQ, hdr)
-    if DEBUG >= 4: print(f"cmd={RemoteCmd(cmd).name} dev={dev_id} bar={bar} arg0={arg0:#x} arg1={arg1:#x} arg2={arg2:#x}")
     try: handle(conn, cmd, dev_id, bar, arg0, arg1, arg2)
     except ConnectionError: raise
     except Exception as e:
       if cmd in {RemoteCmd.MMIO_WRITE, RemoteCmd.SYSMEM_WRITE}: raise ConnectionError(f"write failed: {e}")
-      print(f"ERROR: {e}")
+      print(f"ERROR cmd={RemoteCmd(cmd).name}: {e}")
       conn.sendall(resp_err(str(e)))
 
 if __name__ == "__main__":
   if sys.platform != "win32": raise RuntimeError("This server is for Windows only. Use extra/remote/serve.py on Linux.")
 
-  _nvapi_init()
-  print("NVAPI initialized")
+  try:
+    _nvapi_init()
+    print("NVAPI initialized")
+  except RuntimeError as e:
+    print(f"WARNING: {e}, continuing without NVAPI")
 
   port = int(sys.argv[1]) if len(sys.argv) > 1 else 6667
   server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -510,6 +523,6 @@ if __name__ == "__main__":
     conn, addr = server.accept()
     conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     for bt in [socket.SO_SNDBUF, socket.SO_RCVBUF]: conn.setsockopt(socket.SOL_SOCKET, bt, 64 << 20)
-    print(f"connected: {addr}")
+    print(f"connected: {addr[0]}:{addr[1]}")
     try: serve(conn)
-    except ConnectionError: print("disconnected")
+    except ConnectionError: print(f"disconnected: {addr[0]}:{addr[1]}")
